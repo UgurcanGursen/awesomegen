@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -27,13 +28,18 @@ type Enricher struct {
 // keeps the list intact. Every other failure is reported as an
 // *UnavailableError instead, because it leaves the list unknown.
 type LookupError struct {
-	Failed int
-	Total  int
-	Err    error
+	Failed       int
+	Total        int
+	Err          error
+	Repositories []string
 }
 
 func (e *LookupError) Error() string {
-	return fmt.Sprintf("%d of %d repositories could not be loaded (last error: %v)", e.Failed, e.Total, e.Err)
+	if len(e.Repositories) == 0 {
+		return fmt.Sprintf("%d of %d repositories could not be loaded (last error: %v)", e.Failed, e.Total, e.Err)
+	}
+	return fmt.Sprintf("%d of %d repositories could not be loaded (%s; last error: %v)",
+		e.Failed, e.Total, strings.Join(e.Repositories, ", "), e.Err)
 }
 
 func (e *LookupError) Unwrap() error { return e.Err }
@@ -106,6 +112,7 @@ func (e Enricher) EnrichAndFilter(ctx context.Context, list config.List) (config
 	var failures int
 	var total int
 	var lastErr error
+	var missing []string
 	for ci := range out.Categories {
 		if out.Categories[ci] == nil {
 			continue
@@ -148,6 +155,7 @@ func (e Enricher) EnrichAndFilter(ctx context.Context, list config.List) (config
 					// repository does not empty a curated list
 					// without a word.
 					failures++
+					missing = append(missing, it.Repo)
 					lastErr = res.err
 					continue
 				}
@@ -173,7 +181,7 @@ func (e Enricher) EnrichAndFilter(ctx context.Context, list config.List) (config
 		e.Log.Info("enriched category", "name", out.Categories[ci].Name, "items", len(out.Categories[ci].Items))
 	}
 	if failures > 0 {
-		return out, &LookupError{Failed: failures, Total: total, Err: lastErr}
+		return out, &LookupError{Failed: failures, Total: total, Err: lastErr, Repositories: missing}
 	}
 	return out, nil
 }

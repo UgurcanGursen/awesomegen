@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -223,6 +224,39 @@ func TestEnrichAndFilterLoadsEveryRepositoryOnce(t *testing.T) {
 
 // failingGH fails every lookup with the given error.
 type failingGH struct{ err error }
+
+type mixedLookupGH struct{ err error }
+
+func (f mixedLookupGH) GetRepo(_ context.Context, name string) (github.RepoMeta, error) {
+	if name == "existing/repo" {
+		return github.RepoMeta{FullName: name, PushedAt: time.Now()}, nil
+	}
+	return github.RepoMeta{}, f.err
+}
+
+func TestLookupErrorReportsEveryMissingRepository(t *testing.T) {
+	notFound := &ghapi.ErrorResponse{Response: &http.Response{
+		StatusCode: http.StatusNotFound,
+		Request:    &http.Request{Method: "GET", URL: &url.URL{Path: "/repos/missing"}},
+	}}
+	list := config.List{Title: "T", Categories: []*config.Category{{Name: "Repositories", Items: []*config.Item{
+		{Type: config.ItemGitHub, Repo: "first/missing"},
+		{Type: config.ItemGitHub, Repo: "existing/repo"},
+		{Type: config.ItemGitHub, Repo: "second/missing"},
+	}}}}
+	enricher := render.Enricher{GH: mixedLookupGH{err: notFound}, Now: clockwork.NewRealClock()}
+
+	out, err := enricher.EnrichAndFilter(context.Background(), list)
+	var lookupErr *render.LookupError
+	require.ErrorAs(t, err, &lookupErr)
+	require.ErrorIs(t, err, notFound)
+	require.Equal(t, 2, lookupErr.Failed)
+	require.Equal(t, 3, lookupErr.Total)
+	require.Len(t, out.Categories[0].Items, 1)
+	require.Equal(t, "existing/repo", out.Categories[0].Items[0].Repo)
+	require.Contains(t, err.Error(), "first/missing")
+	require.Contains(t, err.Error(), "second/missing")
+}
 
 func (f failingGH) GetRepo(_ context.Context, _ string) (github.RepoMeta, error) {
 	return github.RepoMeta{}, f.err
